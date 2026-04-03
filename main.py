@@ -12,7 +12,7 @@ warnings.filterwarnings("ignore", category=UserWarning)
 pyautogui.FAILSAFE = True
 pyautogui.PAUSE = 0
 
-print("🚀 OCCULO HACKATHON BUILD (ULTRA MINIMAL HUD)")
+print("🚀 OCCULO HACKATHON BUILD (DYNAMIC ANCHOR + SMOOTHING)")
 print("👁️ Close BOTH eyes for 1.2s to turn ON/OFF")
 
 # ------------------ STATE ------------------
@@ -35,9 +35,13 @@ eyes_open_since = 0
 action_text = ""
 action_time = 0
 
-# Smoothing
-prev_x, prev_y = 0, 0
-smooth_factor = 0.2
+# --- SENSITIVITY & SMOOTHING ---
+screen_w, screen_h = pyautogui.size()
+prev_x, prev_y = screen_w // 2, screen_h // 2
+anchor_x, anchor_y = 0.5, 0.5  # Will be dynamically set when turned ON
+
+smooth_factor = 0.08  # Lowered heavily (was 0.2). This removes the twitchiness.
+SENSITIVITY = 3.5     # Increased. A tiny neck movement covers the screen now.
 
 BLINK_THRESH = 0.008
 MOUTH_THRESH = 0.03
@@ -46,7 +50,6 @@ MOUTH_THRESH = 0.03
 cam = cv2.VideoCapture(0)
 mp_face = mp.solutions.face_mesh
 face_mesh = mp_face.FaceMesh(refine_landmarks=True)
-screen_w, screen_h = pyautogui.size()
 
 def trigger_action(text):
     """Helper to flash text on screen for exactly 1 second"""
@@ -70,14 +73,27 @@ while True:
         landmarks = output.multi_face_landmarks[0].landmark
         current_time = time.time()
 
-        # -------- 1. EXTRACT LANDMARKS --------
+        # -------- 1. EXTRACT LANDMARKS & CALC POSITION --------
         nose = landmarks[1]
         left_eye_top, left_eye_bot = landmarks[159], landmarks[145]
         right_eye_top, right_eye_bot = landmarks[386], landmarks[374]
         
-        screen_x, screen_y = nose.x * screen_w, nose.y * screen_h
-        curr_x = prev_x + (screen_x - prev_x) * smooth_factor
-        curr_y = prev_y + (screen_y - prev_y) * smooth_factor
+        # --- DYNAMIC ANCHOR MATH ---
+        # Instead of 0.5 (dead center of camera), we compare your nose to where it was
+        # when you turned the system on (anchor_x, anchor_y).
+        rel_x = (nose.x - anchor_x) * SENSITIVITY
+        rel_y = (nose.y - anchor_y) * SENSITIVITY
+        
+        target_x = screen_w * (0.5 + rel_x)
+        target_y = screen_h * (0.5 + rel_y)
+        
+        # Clamp values so PyAutoGUI doesn't crash
+        target_x = max(0, min(screen_w, target_x))
+        target_y = max(0, min(screen_h, target_y))
+
+        # Heavy Smoothing to fix the "too fast/jerky" issue
+        curr_x = prev_x + (target_x - prev_x) * smooth_factor
+        curr_y = prev_y + (target_y - prev_y) * smooth_factor
 
         # -------- 2. MOUTH (SCROLL) --------
         mouth_dist = abs(landmarks[13].y - landmarks[14].y)
@@ -118,15 +134,22 @@ while True:
                     cursor_active = not cursor_active 
                     trigger_action(f"🟢 SYSTEM ON" if cursor_active else "🔴 SYSTEM OFF")
                     toggle_locked = True
-                    both_eyes_closed_start = 0
+                    both_eyes_closed_start = 0 
+                    
+                    # !! DYNAMIC CALIBRATION TRIGGER !!
+                    # When turned ON, set current nose pos as the center of the screen
+                    if cursor_active:
+                        anchor_x, anchor_y = nose.x, nose.y
+                        prev_x, prev_y = screen_w // 2, screen_h // 2
             else:
-                cv2.putText(frame, "EYES OPEN TO RESET", (frame_w//2 - 130, frame_h//2 + 40), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 255), 3)
+                cv2.putText(frame, "RELEASE TO RESET", (frame_w//2 - 100, frame_h//2 + 40), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
             
-            eyes_open_since = 0
+            eyes_open_since = 0 
         else:
             if eyes_open_since == 0:
                 eyes_open_since = current_time
-            if current_time - eyes_open_since > 0.5:
+            
+            if current_time - eyes_open_since > 0.2:
                 toggle_locked = False
                 both_eyes_closed_start = 0
 
@@ -162,8 +185,6 @@ while True:
                 time.sleep(0.4)
 
         # -------- 6. CLEAN ACTION FLASH --------
-        # Only draws text if an action happened in the last 1.2 seconds.
-        # Fades away to leave the screen 100% clean.
         if current_time - action_time < 1.2:
             cv2.putText(frame, action_text, (frame_w//2 - 120, frame_h - 50), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 255, 0), 3)
 
